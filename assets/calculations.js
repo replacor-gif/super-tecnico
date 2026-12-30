@@ -42,22 +42,74 @@
       .replace(/Ω|ohms?|ohmios?/gi, '');
   }
 
+  // Parse a single magnitude with a decimal point/comma and an optional SI
+  // prefix. Explicit units must match the component; uppercase F is farads,
+  // not the femto prefix (f). Spaces within a number are never ignored.
   function parseEngineering(value, baseUnit) {
-    const text = normalizeText(value);
-    if (!text) return NaN;
-    const normalized = text.replace(/µ/g, 'u').replace(/μ/g, 'u');
-    const match = normalized.match(/^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(meg|[tgkmunpf]?)([a-z]*)$/i);
+    const text = String(value ?? '').trim().replace(/[µμ]/g, 'u').replace(/Ω/g, 'Ω');
+    const match = text.match(/^([+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+))\s*([A-Za-zΩ]*(?:\s+[A-Za-zΩ]+)*)$/);
     if (!match) return NaN;
-    const num = Number(match[1]);
+    const num = Number(match[1].replace(',', '.'));
     if (!Number.isFinite(num)) return NaN;
-    const prefix = match[2];
-    const exactPrefix = prefix === 'M' ? 'M' : prefix.toLowerCase();
+    let suffix = match[2].replace(/\s+/g, '');
+    if (baseUnit === 'Ω') {
+      suffix = suffix.replace(/(?:Ω|ohmios?|ohms?)$/i, '');
+    } else if (baseUnit === 'F') {
+      if (suffix === 'F') suffix = '';
+      else if (suffix.length > 1 && /f$/i.test(suffix)) suffix = suffix.slice(0, -1);
+    }
+    const prefix = suffix === 'M' ? 'M' : suffix.toLowerCase();
+    // Uppercase F cannot serve as the femto prefix in either magnitude.
+    if (suffix === 'F') return NaN;
     const factors = {
       '': 1, t: 1e12, g: 1e9, meg: 1e6, M: 1e6, k: 1e3,
       m: 1e-3, u: 1e-6, n: 1e-9, p: 1e-12, f: 1e-15
     };
-    if (!(exactPrefix in factors)) return NaN;
-    return num * factors[exactPrefix];
+    if (!Object.hasOwn(factors, prefix)) return NaN;
+    const result = num * factors[prefix];
+    return Number.isFinite(result) ? result : NaN;
+  }
+
+  // A comma immediately between digits is decimal notation; unambiguous list
+  // separators are newline, semicolon, comma+space or comma after a suffix.
+  // Never guess a bare comma-only list such as 10,22 or 1,2,3.
+  function parseEngineeringList(value, baseUnit) {
+    const text = String(value ?? '').trim();
+    if (!text) throw new Error('Introduce al menos un valor.');
+    if (baseUnit !== 'Ω' && baseUnit !== 'F') throw new Error('Unidad de componente no válida.');
+    const rows = text.split(/;[ \t]*(?:\r\n|\r|\n)?|\r\n|\r|\n/);
+    const values = [];
+    for (const row of rows) {
+      // Ignore formatting-only blank lines, but reject missing pieces adjacent
+      // to comma/semicolon delimiters (including consecutive semicolons).
+      if (!row.trim()) {
+        if (text.includes(';')) throw new Error('Hay un valor vacío entre separadores.');
+        continue;
+      }
+      const tokens = [];
+      let start = 0;
+      for (let i = 0; i < row.length; i++) {
+        if (row[i] !== ',') continue;
+        if (/\d/.test(row[i - 1] || '') && /\d/.test(row[i + 1] || '')) continue;
+        tokens.push(row.slice(start, i).trim());
+        start = i + 1;
+      }
+      tokens.push(row.slice(start).trim());
+      for (const token of tokens) {
+        if (!token) throw new Error('Hay un valor vacío entre separadores.');
+        const ambiguousBare = /^[+-]?\d+,\d+(?:,\d+)*$/.test(token);
+        if (ambiguousBare && (rows.length === 1 || tokens.length > 1 || (token.match(/,/g) || []).length > 1)) {
+          throw new Error('Lista ambigua: usa un valor por línea, punto y coma, o coma seguida de espacio para separar componentes.');
+        }
+        const parsed = parseEngineering(token, baseUnit);
+        if (!Number.isFinite(parsed)) {
+          throw new Error('Hay un valor o unidad no reconocidos. Comprueba los sufijos y los separadores.');
+        }
+        values.push(parsed);
+      }
+    }
+    if (!values.length) throw new Error('Introduce al menos un valor.');
+    return values;
   }
 
   function formatEngineering(value, unit = '', decimals = 3) {
@@ -340,7 +392,7 @@
   }
 
   return {
-    parseEngineering, formatEngineering, ohmsLaw, resistorColors,
+    parseEngineering, parseEngineeringList, formatEngineering, ohmsLaw, resistorColors,
     smdResistorCode, capacitorCode, equivalent, voltageDivider, rcTime,
     rectifiedBus, ledArray, zenerResistor, timer555Astable, timer555Bistable,
     capacitorHealth, ntcTemperatureFromResistance,
